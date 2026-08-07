@@ -19,12 +19,63 @@ from joblib import parallel_backend
 from joblib import Parallel, delayed
 import warnings
 
-try:
-    import rapids_singlecell as rsc
-except:
-    warnings.warn("Unable to load rapids_singlecell, will fall back to scanpy as needed")
+import tempfile
+from brisc import SingleCell
 
 warnings.filterwarnings("ignore")
+
+
+def _brisc_neighbors_embed(adata, use_rep="X_scVI", n_neighbors=15):
+    """Run nearest-neighbor graph construction and PaCMAP embedding via brisc.
+
+    Writes the embedding stored in ``adata.obsm[use_rep]`` to a temporary
+    h5ad file, runs ``SingleCell.neighbors().pacmap()``, and transfers the
+    resulting graph and 2-D coordinates back into *adata* under the standard
+    scanpy keys (``obsp["connectivities"]``, ``obsp["distances"]``,
+    ``obsm["X_umap"]``) so that downstream ``sc.pl.umap`` calls work
+    unchanged.
+
+    Parameters
+    ----------
+    adata:
+        AnnData object whose ``obsm[use_rep]`` holds the pre-computed latent
+        representation (e.g. the scVI/scANVI latent space).
+    use_rep:
+        Key in ``adata.obsm`` to use as input features for neighbor search.
+    n_neighbors:
+        Number of nearest neighbors.
+    """
+    emb = adata.obsm[use_rep]
+    tmp_adata = ad.AnnData(X=emb, obs=adata.obs.copy())
+
+    with tempfile.NamedTemporaryFile(suffix=".h5ad", delete=False) as f:
+        tmp_path = f.name
+
+    try:
+        tmp_adata.write_h5ad(tmp_path)
+        result_sc = (
+            SingleCell(tmp_path)
+            .neighbors(num_neighbors=n_neighbors)
+            .pacmap()
+        )
+        result_sc.save(tmp_path, overwrite=True)
+        result = ad.read_h5ad(tmp_path)
+    finally:
+        os.remove(tmp_path)
+
+    # Transfer embedding — find the pacmap obsm key
+    pacmap_key = next(
+        (k for k in result.obsm if "pacmap" in k.lower()), None
+    )
+    if pacmap_key is not None:
+        adata.obsm["X_umap"] = result.obsm[pacmap_key]
+
+    # Transfer neighbor graph so sc.pl.umap can access connectivities
+    for k in ("connectivities", "distances"):
+        if k in result.obsp:
+            adata.obsp[k] = result.obsp[k]
+    if "neighbors" in result.uns:
+        adata.uns["neighbors"] = result.uns["neighbors"]
 
 '''
 Integrates and predicts labels for a query dataset iteratively using scVI and scANVI (Xu et al 2021 Mol Syst Biol)
@@ -498,12 +549,7 @@ def iteratively_map(adata_query, adata_ref, labels_keys, output_dir, skipchecks=
                     )
                 adata_min.obsm["X_scVI"] = np.load(os.path.join(output_dir, "scANVI_models", label_model_name, "X_scVI.npy"))
                 
-                try:
-                    rsc.pp.neighbors(adata_min, use_rep="X_scVI")
-                    rsc.tl.umap(adata_min)
-                except:
-                    sc.pp.neighbors(adata_min, use_rep="X_scVI")
-                    sc.tl.umap(adata_min)
+                _brisc_neighbors_embed(adata_min, use_rep="X_scVI")
 
                 for a in labels_keys:
                     adata_min.obs.loc[adata_min.obs[a] == "Unknown", a] = np.nan
@@ -699,12 +745,7 @@ def iteratively_map(adata_query, adata_ref, labels_keys, output_dir, skipchecks=
                     
                     adata_min.obsm["X_scVI"] = np.load(os.path.join(output_dir, "scANVI_models", label_model_name, "X_scVI.npy"))
 
-                    try:
-                        rsc.pp.neighbors(adata_min, use_rep="X_scVI")
-                        rsc.tl.umap(adata_min)
-                    except:
-                        sc.pp.neighbors(adata_min, use_rep="X_scVI")
-                        sc.tl.umap(adata_min)
+                    _brisc_neighbors_embed(adata_min, use_rep="X_scVI")
 
                     for a in labels_keys:
                         adata_min.obs.loc[adata_min.obs[a] == "Unknown", a] = np.nan
@@ -1261,12 +1302,7 @@ def save_anndata(adata_query, adata_ref, split_key, groupby, output_dir, date, d
 
                     label_model = scvi.model.SCANVI.load(os.path.join(output_dir, "scANVI_models", label_model_name), sub_markers_only)
                     sub.obsm["X_scVI"] = label_model.get_latent_representation()
-                    try:
-                        rsc.pp.neighbors(sub, use_rep="X_scVI")
-                        rsc.tl.umap(sub)
-                    except:
-                        sc.pp.neighbors(sub, use_rep="X_scVI")
-                        sc.tl.umap(sub)
+                    _brisc_neighbors_embed(sub, use_rep="X_scVI")
 
             
         sub.write(os.path.join(output_dir, "objects", i.replace("/", " ") + "_scANVI." + date + ".h5ad"))
