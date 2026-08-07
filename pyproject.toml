@@ -6,28 +6,42 @@ build-backend = "hatchling.build"
 name = "iterative_scANVI"
 version = "0.0.1"
 authors = [
-  { name="Kyle J. Travaglini", emai="kyle.travaglini@alleninstitute.org" },
+  { name="Kyle J. Travaglini", email="kyle.travaglini@alleninstitute.org" },
+  { name="Michael S. Cuoco", email="mike.cuoco@alleninstitute.org" }
 ]
 description = "A wrapper for mapping single cell RNAseq data to a reference taxonomy using scVI and scANVI iteratively"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dependencies = [
-    "scvi-tools>=1.0.0",
-    "rapids_singlecell>=0.10.0",
-    "scanpy>=1.9",
-    "anndata>=0.10",
+    "scvi-tools>=1.1.2",
+    "scanpy>=1.10.1",
+    "anndata>=0.10.7",
     "matplotlib",
     "seaborn",
     "scipy",
     "numpy",
-    "scipy"
+    "leidenalg",
+    "louvain",
+    "fa2",
+    "annoy",
+    "scikit-misc",
+    "jupyterlab",
+    "nvitop",
+    "brisc",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest", "pytest-cov"]
+
 [project.urls]
 Homepage = "https://github.com/AllenInstitute/iterative_scANVI"
 Issues = "https://github.com/AllenInstitute/iterative_scANVI/issues"
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["gpu: requires CUDA GPU (mark tests that need a physical GPU)"]
+addopts = "-m 'not gpu'"
