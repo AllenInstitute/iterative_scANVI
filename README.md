@@ -7,9 +7,8 @@ A wrapper for mapping single-cell RNA-seq data to a reference taxonomy using scV
 - Python ≥ 3.11
 - CUDA 11.8+ and compatible GPU drivers
 - PyTorch with CUDA support — see the [PyTorch install guide](https://pytorch.org/get-started/locally/)
-- JAX with CUDA support — see the [JAX install guide](https://jax.readthedocs.io/en/latest/installation.html)
 
-Install PyTorch and JAX with CUDA **before** installing this package so pip picks up the right CUDA-enabled wheels.
+Install PyTorch with CUDA **before** installing this package so pip picks up the right CUDA-enabled wheels.
 
 ## Installation
 
