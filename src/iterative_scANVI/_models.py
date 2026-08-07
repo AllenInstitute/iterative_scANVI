@@ -113,8 +113,6 @@ def run_scVI(adata, **kwargs):
         max_epochs=max_epochs_scVI,
         early_stopping=True,
         accelerator="gpu",
-        devices=-1,
-        strategy="ddp_find_unused_parameters_true"
     )
 
     return model
@@ -168,8 +166,6 @@ def run_scANVI(adata, model, **kwargs):
         max_epochs=max_epochs_scANVI,
         early_stopping=True,
         accelerator="gpu",
-        devices=-1,
-        strategy="ddp_find_unused_parameters_true"
     )
 
     return (label_model, _extract_predictions(adata, label_model, labels_key))
