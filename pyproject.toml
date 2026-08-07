@@ -7,6 +7,7 @@ name = "iterative_scANVI"
 version = "0.0.1"
 authors = [
   { name="Kyle J. Travaglini", email="kyle.travaglini@alleninstitute.org" },
+  { name="Michael S. Cuoco", email="mike.cuoco@alleninstitute.org" }
 ]
 description = "A wrapper for mapping single cell RNAseq data to a reference taxonomy using scVI and scANVI iteratively"
 readme = "README.md"
@@ -26,7 +27,6 @@ dependencies = [
     "scikit-misc",
     "jupyterlab",
     "nvitop",
-    "rapids-singlecell>=0.10.2",
     "brisc",
 ]
 classifiers = [
