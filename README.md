@@ -6,11 +6,19 @@ A wrapper for mapping single-cell RNA-seq data to a reference taxonomy using scV
 
 - Python ≥ 3.11
 - CUDA 11.8+ and compatible GPU drivers
-- PyTorch with CUDA support — see the [PyTorch install guide](https://pytorch.org/get-started/locally/)
-
-Install PyTorch with CUDA **before** installing this package so pip picks up the right CUDA-enabled wheels.
 
 ## Installation
+
+`torch` is pulled in transitively by `scvi-tools`, but pip resolves to the
+**CPU-only** PyTorch wheel by default on Linux. Install the CUDA-enabled build
+first so pip finds it already satisfied:
+
+```bash
+# Install CUDA-enabled PyTorch (adjust the cu* tag to match your driver)
+pip install torch --index-url https://download.pytorch.org/whl/cu118
+```
+
+Then install this package:
 
 ```bash
 pip install git+https://github.com/AllenInstitute/iterative_scANVI.git
@@ -21,6 +29,7 @@ For development (includes test dependencies):
 ```bash
 git clone https://github.com/AllenInstitute/iterative_scANVI.git
 cd iterative_scANVI
+pip install torch --index-url https://download.pytorch.org/whl/cu118
 pip install -e ".[dev]"
 ```
 
