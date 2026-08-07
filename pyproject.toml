@@ -13,6 +13,7 @@ description = "A wrapper for mapping single cell RNAseq data to a reference taxo
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "torch>=2.0.0",
     "scvi-tools>=1.1.2",
     "scanpy>=1.10.1",
     "anndata>=0.10.7",

@@ -9,19 +9,15 @@ A wrapper for mapping single-cell RNA-seq data to a reference taxonomy using scV
 
 ## Installation
 
-`torch` is pulled in transitively by `scvi-tools`, but pip resolves to the
-**CPU-only** PyTorch wheel by default on Linux. Install the CUDA-enabled build
-first so pip finds it already satisfied:
+`torch` is an explicit dependency, but pip resolves to the **CPU-only**
+PyTorch wheel by default on Linux. Pass the PyTorch CUDA index via
+`--extra-index-url` so pip picks up the right build — this makes
+installation a single command:
 
 ```bash
-# Install CUDA-enabled PyTorch (adjust the cu* tag to match your driver)
-pip install torch --index-url https://download.pytorch.org/whl/cu118
-```
-
-Then install this package:
-
-```bash
-pip install git+https://github.com/AllenInstitute/iterative_scANVI.git
+# Adjust the cu* tag to match your driver (cu118, cu121, cu124, …)
+pip install --extra-index-url https://download.pytorch.org/whl/cu118 \
+    git+https://github.com/AllenInstitute/iterative_scANVI.git
 ```
 
 For development (includes test dependencies):
@@ -29,8 +25,7 @@ For development (includes test dependencies):
 ```bash
 git clone https://github.com/AllenInstitute/iterative_scANVI.git
 cd iterative_scANVI
-pip install torch --index-url https://download.pytorch.org/whl/cu118
-pip install -e ".[dev]"
+pip install --extra-index-url https://download.pytorch.org/whl/cu118 -e ".[dev]"
 ```
 
 ## Usage
