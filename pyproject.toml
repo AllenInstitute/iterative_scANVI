@@ -27,6 +27,9 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest", "pytest-cov", "genbadge[coverage]"]
+
 [project.urls]
 Homepage = "https://github.com/AllenInstitute/iterative_scANVI"
 Issues = "https://github.com/AllenInstitute/iterative_scANVI/issues"

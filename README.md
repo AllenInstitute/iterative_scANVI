@@ -1,5 +1,7 @@
 # iterative_scANVI
 
+![Coverage](coverage.svg)
+
 Install:
 (with conda to ensure proper pytorch and jaxlib libraries are used)
 ```
