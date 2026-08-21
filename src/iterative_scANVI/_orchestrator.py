@@ -188,8 +188,8 @@ def _prepare_merged_adata(
     adata_ref.obs_names = [str(n) for n in adata_ref.obs_names]
 
     # Scalar or last-level value for filtering/downsampling
-    _min = min_ref_cells[-1] if isinstance(min_ref_cells, list) else min_ref_cells
-    _n   = n_downsample_ref[-1] if isinstance(n_downsample_ref, list) else n_downsample_ref
+    _min = _resolve(min_ref_cells, -1)
+    _n   = _resolve(n_downsample_ref, -1)
 
     leaf_key = labels_keys[-1]
     counts = adata_ref.obs[leaf_key].value_counts()
@@ -454,34 +454,7 @@ def _run_one_level(
     # ---------------------------------------------------------------------- #
     # Merge probabilities into adata.obs                                       #
     # ---------------------------------------------------------------------- #
-    probabilities = probabilities.dropna(axis=1, how='all')
-    probabilities = probabilities.drop(
-        [col for col in probabilities.columns if col.startswith("_")], axis=1
-    )
-
-    if cells is None:
-        # Top level: all rows are new — simple concat is safe
-        tmp = pd.concat([adata.obs, probabilities], axis=1)
-    else:
-        # Subsequent levels: merge per-subset results into the full obs,
-        # resolving duplicate columns created when the same probability column
-        # already exists from a previous parent-type iteration
-        tmp = pd.merge(
-            adata.obs, probabilities, left_index=True, right_index=True, how="left"
-        )
-        for col in [c for c in tmp.columns if c.endswith("_y")]:
-            base = col.replace("_y", "")
-            tmp[base + "_x"] = tmp[base + "_x"].astype("object")
-            tmp[base + "_y"] = tmp[base + "_y"].astype("object")
-            tmp[base] = tmp[base + "_y"].fillna(tmp[base + "_x"])
-            tmp[base] = tmp[base].astype("category")
-            tmp = tmp.drop([base + "_y", base + "_x"], axis=1)
-
-    adata.obs = tmp.copy()
-
-    # Cast all conf columns to float (needed after left-merge fills NaN)
-    for col in [c for c in adata.obs.columns if c.endswith("_conf_scANVI")]:
-        adata.obs[col] = adata.obs[col].astype('float')
+    _merge_probabilities(adata, probabilities, cells)
 
     # ---------------------------------------------------------------------- #
     # Confusion matrix                                                         #
@@ -689,64 +662,22 @@ def iteratively_map(
     # ---------------------------------------------------------------------- #
     # Build metadata column lists                                              #
     # ---------------------------------------------------------------------- #
-    query_vars = []
-    for i in [categorical_covariate_keys, continuous_covariate_keys, batch_key, add_vars_to_plot]:
-        if i is not None:
-            if isinstance(i, str):
-                query_vars.append(i)
-            else:
-                query_vars.extend(i)
-
-    ref_vars = query_vars + labels_keys
+    query_vars, ref_vars = _collect_vars(
+        categorical_covariate_keys, continuous_covariate_keys,
+        batch_key, add_vars_to_plot, labels_keys,
+    )
 
     # ---------------------------------------------------------------------- #
     # Merge query + reference; downsample reference                            #
     # ---------------------------------------------------------------------- #
     if not merged:
-        adata_query.obs = adata_query.obs.loc[:, query_vars].copy()
-        adata_query.obs["Reference Cell"] = False
-
-        adata_ref.obs = adata_ref.obs.loc[:, ref_vars].copy()
-        adata_ref.obs["Reference Cell"] = True
-
-        ref_vars = ref_vars + ["Reference Cell"]
-
-        adata = ad.concat([adata_query, adata_ref], join="outer", merge="unique")
-        del adata_query
-
-        adata.obs_names = [str(i) for i in adata.obs_names]
-        adata_ref.obs_names = [str(i) for i in adata_ref.obs_names]
-
-        try:
-            iter(min_ref_cells)
-            _min_ref_cells = min_ref_cells[-1]
-        except:
-            _min_ref_cells = min_ref_cells
-
-        try:
-            iter(n_downsample_ref)
-            _n_downsample_ref = n_downsample_ref[-1]
-        except:
-            _n_downsample_ref = n_downsample_ref
-
-        ref_counts = adata_ref.obs[labels_keys[-1]].value_counts()
-        adata_ref = adata_ref[
-            ~adata_ref.obs[labels_keys[-1]].isin(ref_counts[ref_counts < _min_ref_cells].index)
-        ]
-
-        cells = []
-        for i in adata_ref.obs[labels_keys[-1]].cat.categories:
-            tmp_cells = adata_ref[adata_ref.obs[labels_keys[-1]] == i].obs_names.to_list()
-            if len(tmp_cells) > _n_downsample_ref:
-                cells = cells + random.sample(tmp_cells, k=_n_downsample_ref)
-            else:
-                cells.extend(tmp_cells)
-
-        adata_ref = adata_ref[cells].copy()
-
+        adata, adata_ref = _prepare_merged_adata(
+            adata_query, adata_ref, query_vars, ref_vars,
+            labels_keys, min_ref_cells, n_downsample_ref,
+        )
     else:
         adata = adata_query
-        ref_vars = ref_vars + ["Reference Cell"]
+    ref_vars = ref_vars + ["Reference Cell"]
 
     print(str(datetime.now()) + " -- Finished creating merged and downsampled AnnData objects.")
 
@@ -758,17 +689,18 @@ def iteratively_map(
         get_model_genes_kwargs = {
             "layer": layer,
             "groupby": j,
-            "use_hvg": use_hvg[i] if isinstance(use_hvg, list) else use_hvg,
-            "use_de": use_de[i] if isinstance(use_de, list) else use_de,
-            "n_top_genes": n_top_genes[i] if isinstance(n_top_genes, list) else n_top_genes,
-            "n_downsample_ref": n_downsample_ref[i] if isinstance(n_downsample_ref, list) else n_downsample_ref,
-            "min_ref_cells": min_ref_cells[i] if isinstance(min_ref_cells, list) else min_ref_cells,
-            "n_ref_genes": n_ref_genes[i] if isinstance(n_ref_genes, list) else n_ref_genes,
+            "use_hvg": _resolve(use_hvg, i),
+            "use_de": _resolve(use_de, i),
+            "n_top_genes": _resolve(n_top_genes, i),
+            "n_downsample_ref": _resolve(n_downsample_ref, i),
+            "min_ref_cells": _resolve(min_ref_cells, i),
+            "n_ref_genes": _resolve(n_ref_genes, i),
+            # user_genes: list-of-lists → per-level; anything else → None (auto-select)
             "user_genes": user_genes[i] if isinstance(user_genes, list) else None,
         }
         run_scVI_kwargs = {
             "layer": layer,
-            "max_epochs_scVI": max_epochs_scVI[i] if isinstance(max_epochs_scVI, list) else max_epochs_scVI,
+            "max_epochs_scVI": _resolve(max_epochs_scVI, i),
             "batch_key": batch_key,
             "categorical_covariate_keys": categorical_covariate_keys,
             "continuous_covariate_keys": continuous_covariate_keys,
@@ -776,7 +708,7 @@ def iteratively_map(
         }
         run_scANVI_kwargs = {
             "layer": layer,
-            "max_epochs_scANVI": max_epochs_scANVI[i] if isinstance(max_epochs_scANVI, list) else max_epochs_scANVI,
+            "max_epochs_scANVI": _resolve(max_epochs_scANVI, i),
             "batch_key": batch_key,
             "categorical_covariate_keys": categorical_covariate_keys,
             "continuous_covariate_keys": continuous_covariate_keys,
