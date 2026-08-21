@@ -1,5 +1,6 @@
 """Tests for get_model_genes — does not require GPU."""
 import numpy as np
+import pandas as pd
 import pytest
 from iterative_scANVI.mapping import get_model_genes
 
@@ -44,3 +45,14 @@ def test_get_model_genes_combined(small_adata_ref):
     kwargs = {**_BASE_KWARGS, "use_hvg": True, "use_de": True}
     genes = get_model_genes(small_adata_ref.copy(), **kwargs)
     assert len(genes) <= small_adata_ref.n_vars
+
+
+def test_get_model_genes_de_single_category_warns(small_adata_ref):
+    """DE mode with only one non-Unknown category emits a warning and does not crash."""
+    adata = small_adata_ref.copy()
+    # Collapse all cells into a single class — DE is undefined with one group
+    adata.obs["class"] = pd.Categorical(["Neuron"] * adata.n_obs)
+    kwargs = {**_BASE_KWARGS, "use_hvg": False, "use_de": True}
+    with pytest.warns(UserWarning, match="only one label"):
+        genes = get_model_genes(adata, **kwargs)
+    assert isinstance(genes, (list, np.ndarray))

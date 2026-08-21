@@ -32,3 +32,19 @@ def test_returns_strings():
             assert isinstance(r, str) and len(r) > 0
     else:
         assert isinstance(result, str) and len(result) > 0
+
+
+def test_get_model_names_top_level():
+    """split_key=None (top-level, no parent split) returns two non-empty strings."""
+    result = get_model_names(None, "All", "class", batch_key="source", n_top_genes=500)
+    assert isinstance(result, (list, tuple)) and len(result) == 2
+    model_name, label_model_name = result
+    assert isinstance(model_name, str) and len(model_name) > 0
+    assert isinstance(label_model_name, str) and len(label_model_name) > 0
+
+
+def test_get_model_names_top_level_differs_from_split():
+    """Top-level names differ from a split-key name (different MD5 inputs)."""
+    top = get_model_names(None, "All", "class", batch_key="source", n_top_genes=500)
+    split = get_model_names("class", "Neuron", "subclass", batch_key="source", n_top_genes=500)
+    assert top != split
