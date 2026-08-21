@@ -17,6 +17,230 @@ from ._genes import get_model_genes
 from ._models import run_scVI, run_scANVI, query_scANVI, _DEFAULT_MODEL_KWARGS
 
 
+# ---------------------------------------------------------------------------
+# Small module-level helpers
+# ---------------------------------------------------------------------------
+
+def _resolve(val, i):
+    """Return ``val[i]`` when *val* is a list, otherwise return *val* as-is.
+
+    Used to resolve per-level or scalar training parameters (e.g.
+    ``n_top_genes=[5000, 2000, 2000]`` vs ``n_top_genes=2000``).
+    """
+    return val[i] if isinstance(val, list) else val
+
+
+def _ensure_sparse_counts(adata, layer):
+    """Ensure the counts matrix is a CSR matrix and contains valid raw counts.
+
+    Modifies *adata* in place.  Raises if the matrix is all-zero or contains
+    non-integer values.
+    """
+    mat = adata.layers[layer] if layer is not None else adata.X
+    key = f"layers[{layer!r}]" if layer is not None else "X"
+
+    if not isinstance(mat, sp_sparse.csr_matrix):
+        mat = sp_sparse.csr_matrix(mat)
+        if layer is not None:
+            adata.layers[layer] = mat
+        else:
+            adata.X = mat
+        warnings.warn(
+            f"Counts matrix in .{key} was stored as a dense matrix, "
+            "converting to scipy.sparse.csr_matrix."
+        )
+
+    if len(mat.data) == 0:
+        raise ValueError(
+            f"There are no non-zero values in the .{key} counts matrix."
+        )
+    if not all(v.is_integer() for v in mat.data):
+        raise TypeError(
+            f"The .{key} counts matrix has non-integer values. "
+            "This is often caused by data normalization. "
+            "scVI and scANVI require the raw count matrix."
+        )
+
+
+def _validate_inputs(
+    adata_query, adata_ref, labels_keys, layer,
+    batch_key, categorical_covariate_keys, continuous_covariate_keys,
+    add_vars_to_plot, use_hvg, use_de, n_top_genes, n_downsample_ref,
+    min_ref_cells, n_ref_genes, user_genes, max_epochs_scVI, max_epochs_scANVI,
+    skip_count_check=False,
+):
+    """Raise informative errors or warnings when inputs are invalid.
+
+    Called once at the top of ``iteratively_map`` unless ``skipchecks=True``.
+    Does not return a value; all mutations are to the callers' objects and
+    are intentional (e.g. aligning var_names, casting obs columns to category).
+    """
+    if not isinstance(adata_query, ad.AnnData) or not isinstance(adata_ref, ad.AnnData):
+        raise TypeError("One or more of the AnnData objects have an incorrect type.")
+
+    if adata_query.shape[1] != adata_ref.shape[1] or any(adata_query.var_names != adata_ref.var_names):
+        common = np.intersect1d(adata_query.var_names, adata_ref.var_names)
+        if len(common) == 0:
+            raise IndexError(
+                "Reference and query AnnData objects have different shapes and no overlapping var_names."
+            )
+        adata_ref = adata_ref[:, common].copy()
+        adata_query = adata_query[:, common].copy()
+        warnings.warn(
+            f"Reference and query AnnData objects have different shapes; using "
+            f"{len(common)} common var_names. This may degrade model performance."
+        )
+
+    if len(labels_keys) == 0:
+        raise ValueError("You must specify at least 1 label to map to.")
+    if not isinstance(labels_keys, list):
+        raise TypeError("labels_keys must be a list.")
+    if not all(k in adata_ref.obs.columns for k in labels_keys):
+        raise KeyError("One or more labels_keys do not exist in the reference AnnData object.")
+
+    for lk in labels_keys:
+        adata_ref.obs[lk] = adata_ref.obs[lk].astype("category")
+        cats = adata_ref.obs[lk].cat.categories
+        for covariate_name, covariate_val in [
+            ("batch_key", batch_key),
+            ("categorical_covariate_keys", categorical_covariate_keys),
+            ("continuous_covariate_keys", continuous_covariate_keys),
+        ]:
+            if covariate_val is not None and len(np.intersect1d(cats, covariate_val)) > 0:
+                raise ValueError(
+                    f"{covariate_name} values overlap with label categories in {lk!r}."
+                )
+
+    if layer is not None:
+        if layer not in adata_query.layers or layer not in adata_ref.layers:
+            raise KeyError(f"Layer {layer!r} does not exist in both AnnData objects.")
+        if not skip_count_check:
+            _ensure_sparse_counts(adata_query, layer)
+            _ensure_sparse_counts(adata_ref, layer)
+    else:
+        if not skip_count_check:
+            _ensure_sparse_counts(adata_query, None)
+            _ensure_sparse_counts(adata_ref, None)
+
+    if batch_key is not None:
+        if batch_key not in adata_query.obs.columns or batch_key not in adata_ref.obs.columns:
+            raise KeyError("batch_key does not exist in both AnnData objects.")
+
+    for covariate_name, covariate_keys in [
+        ("categorical_covariate_keys", categorical_covariate_keys),
+        ("continuous_covariate_keys", continuous_covariate_keys),
+        ("add_vars_to_plot", add_vars_to_plot),
+    ]:
+        if covariate_keys is not None:
+            if (
+                not all(k in adata_query.obs.columns for k in covariate_keys)
+                or not all(k in adata_ref.obs.columns for k in covariate_keys)
+            ):
+                raise KeyError(
+                    f"One or more {covariate_name} columns do not exist in both AnnData objects."
+                )
+
+    for val in [use_hvg, use_de, n_top_genes, n_downsample_ref, min_ref_cells,
+                n_ref_genes, user_genes, max_epochs_scVI, max_epochs_scANVI]:
+        seq = [val] if isinstance(val, (bool, str, int)) or val is None else val
+        if len(seq) != 1 and len(seq) != len(labels_keys):
+            raise ValueError(
+                f"{val!r} must be a single value or a list of the same length as labels_keys."
+            )
+
+
+def _collect_vars(
+    categorical_covariate_keys, continuous_covariate_keys,
+    batch_key, add_vars_to_plot, labels_keys,
+):
+    """Return ``(query_vars, ref_vars)`` obs-column lists for bookkeeping.
+
+    ``query_vars`` are the obs columns kept on the query AnnData;
+    ``ref_vars`` also includes the label columns from the reference.
+    """
+    query_vars = []
+    for item in [categorical_covariate_keys, continuous_covariate_keys,
+                 batch_key, add_vars_to_plot]:
+        if item is not None:
+            query_vars.extend([item] if isinstance(item, str) else item)
+    return query_vars, query_vars + list(labels_keys)
+
+
+def _prepare_merged_adata(
+    adata_query, adata_ref, query_vars, ref_vars,
+    labels_keys, min_ref_cells, n_downsample_ref,
+):
+    """Concatenate query + reference, filter rare leaf types, downsample reference.
+
+    Returns ``(adata, adata_ref)`` — both ready for the iterative training loop.
+    The returned ``adata_ref`` is downsampled; the full ``adata`` contains all cells.
+    """
+    adata_query.obs = adata_query.obs.loc[:, query_vars].copy()
+    adata_query.obs["Reference Cell"] = False
+
+    adata_ref.obs = adata_ref.obs.loc[:, ref_vars].copy()
+    adata_ref.obs["Reference Cell"] = True
+
+    adata = ad.concat([adata_query, adata_ref], join="outer", merge="unique")
+    del adata_query
+
+    adata.obs_names = [str(n) for n in adata.obs_names]
+    adata_ref.obs_names = [str(n) for n in adata_ref.obs_names]
+
+    # Scalar or last-level value for filtering/downsampling
+    _min = min_ref_cells[-1] if isinstance(min_ref_cells, list) else min_ref_cells
+    _n   = n_downsample_ref[-1] if isinstance(n_downsample_ref, list) else n_downsample_ref
+
+    leaf_key = labels_keys[-1]
+    counts = adata_ref.obs[leaf_key].value_counts()
+    adata_ref = adata_ref[~adata_ref.obs[leaf_key].isin(counts[counts < _min].index)]
+
+    sampled = []
+    for cat in adata_ref.obs[leaf_key].cat.categories:
+        names = adata_ref[adata_ref.obs[leaf_key] == cat].obs_names.to_list()
+        sampled.extend(random.sample(names, k=_n) if len(names) > _n else names)
+    adata_ref = adata_ref[sampled].copy()
+
+    return adata, adata_ref
+
+
+def _merge_probabilities(adata, probabilities, cells):
+    """Merge per-level prediction probabilities into ``adata.obs`` in place.
+
+    For the top level (``cells=None``) a simple concat is safe because all
+    probability columns are new.  For subsequent levels a left-merge is used
+    to fill only the subset rows, and ``_x``/``_y`` suffix conflicts from
+    previous parent-type iterations are resolved by coalescing ``_y`` into
+    ``_x`` (new subset result takes priority, falling back to prior result).
+    """
+    # Drop all-NaN and internal ``_``-prefixed columns
+    probabilities = probabilities.dropna(axis=1, how="all")
+    probabilities = probabilities.drop(
+        [c for c in probabilities.columns if c.startswith("_")], axis=1
+    )
+
+    if cells is None:
+        adata.obs = pd.concat([adata.obs, probabilities], axis=1)
+    else:
+        tmp = pd.merge(
+            adata.obs, probabilities, left_index=True, right_index=True, how="left"
+        )
+        for col in [c for c in tmp.columns if c.endswith("_y")]:
+            base = col[:-2]  # strip "_y"
+            tmp[base + "_x"] = tmp[base + "_x"].astype("object")
+            tmp[base + "_y"] = tmp[base + "_y"].astype("object")
+            tmp[base] = tmp[base + "_y"].fillna(tmp[base + "_x"]).astype("category")
+            tmp = tmp.drop([base + "_x", base + "_y"], axis=1)
+        adata.obs = tmp.copy()
+
+    for col in [c for c in adata.obs.columns if c.endswith("_conf_scANVI")]:
+        adata.obs[col] = adata.obs[col].astype("float")
+
+
+# ---------------------------------------------------------------------------
+# Core per-level routine
+# ---------------------------------------------------------------------------
+
 def _run_one_level(
     adata,
     adata_ref_sub,
@@ -346,7 +570,7 @@ def _run_one_level(
 
 def iteratively_map(
     adata_query, adata_ref, labels_keys, output_dir,
-    skipchecks=False, merged=False, **kwargs
+    skipchecks=False, skip_count_check=False, merged=False, **kwargs
 ):
     '''Integrates and predicts labels for a query dataset iteratively using scVI
     and scANVI (Xu et al 2021 Mol Syst Biol).
@@ -453,147 +677,14 @@ def iteratively_map(
     # Input validation                                                         #
     # ---------------------------------------------------------------------- #
     if not skipchecks:
-        if not isinstance(adata_query, ad.AnnData) or not isinstance(adata_ref, ad.AnnData):
-            raise TypeError("One or more of the AnnData objects have an incorrect type,")
-
-        if adata_query.shape[1] != adata_ref.shape[1] or any(adata_query.var_names != adata_ref.var_names):
-            common_labels = np.intersect1d(adata_query.var_names, adata_ref.var_names)
-
-            if len(common_labels) == 0:
-                raise IndexError(
-                    "Reference and query AnnData objects have different shapes and no overlapping var_names."
-                )
-            adata_ref = adata_ref[:, common_labels].copy()
-            adata_query = adata_query[:, common_labels].copy()
-            warnings.warn(
-                "Reference and query AnnData objects have different shapes, using "
-                + str(len(common_labels))
-                + " common var_names. This may have a deterimental effect on model performance."
-            )
-
-        if len(labels_keys) == 0:
-            raise ValueError("You must specify at least 1 label to map to.")
-
-        if not isinstance(labels_keys, list):
-            raise TypeError("labels_keys must be a list.")
-
-        if not all(i in adata_ref.obs.columns for i in labels_keys):
-            raise KeyError("One or more labels_keys do not exist in the reference AnnData object.")
-
-        for i in labels_keys:
-            adata_ref.obs[i] = adata_ref.obs[i].astype("category")
-            if batch_key is not None:
-                if len(np.intersect1d(adata_ref.obs[i].cat.categories, batch_key)) > 0:
-                    raise ValueError(
-                        "The batch key cannot also be the name of a value in any labels_key."
-                    )
-            if categorical_covariate_keys is not None:
-                if len(np.intersect1d(adata_ref.obs[i].cat.categories, categorical_covariate_keys)) > 0:
-                    raise ValueError(
-                        "The categorical_covariate_keys cannot also be the name of a value in any labels_key."
-                    )
-            if continuous_covariate_keys is not None:
-                if len(np.intersect1d(adata_ref.obs[i].cat.categories, continuous_covariate_keys)) > 0:
-                    raise ValueError(
-                        "The continuous_covariate_keys cannot also be the name of a value in any labels_key."
-                    )
-
-        if layer is not None:
-            if layer not in adata_query.layers.keys() or layer not in adata_ref.layers.keys():
-                raise KeyError("Layer " + layer + " does not exist in both AnnData objects.")
-
-            if not isinstance(adata_query.layers[layer], sp_sparse.csr_matrix):
-                adata_query.layers[layer] = sp_sparse.csr_matrix(adata_query.layers[layer])
-                warnings.warn(
-                    "Counts matrix in the query anndata was stored as a dense matrix, "
-                    "converting to scipy.sparse.csr_matrix."
-                )
-            if not isinstance(adata_ref.layers[layer], sp_sparse.csr_matrix):
-                adata_ref.layers[layer] = sp_sparse.csr_matrix(adata_ref.layers[layer])
-                warnings.warn(
-                    "Counts matrix in the reference anndata was stored as a dense matrix, "
-                    "converting to scipy.sparse.csr_matrix."
-                )
-            if len(adata_query.layers[layer].data) == 0 or len(adata_ref.layers[layer].data) == 0:
-                raise ValueError(
-                    "There are no non-zero values in one of the anndata counts matrices."
-                )
-            if (
-                not all(i.is_integer() for i in adata_query.layers[layer].data)
-                or not all(i.is_integer() for i in adata_ref.layers[layer].data)
-            ):
-                raise TypeError(
-                    "One of the anndata counts matrices has non-integer values. "
-                    "This is often caused by data normalization. "
-                    "scVI and scANVI require the raw count matrix."
-                )
-
-        else:
-            if not isinstance(adata_query.X, sp_sparse.csr_matrix):
-                adata_query.X = sp_sparse.csr_matrix(adata_query.X)
-                warnings.warn("Counts matrix was stored as a dense matrix, converting to scipy.sparse.csr_matrix.")
-            if not isinstance(adata_ref.X, sp_sparse.csr_matrix):
-                adata_ref.X = sp_sparse.csr_matrix(adata_ref.X)
-                warnings.warn("Counts matrix was stored as a dense matrix, converting to scipy.sparse.csr_matrix.")
-            if len(adata_query.X.data) == 0 or len(adata_ref.X.data) == 0:
-                raise ValueError(
-                    "There are no non-zero values in one of the anndata counts matrices."
-                )
-            if (
-                not all(i.is_integer() for i in adata_query.X.data)
-                or not all(i.is_integer() for i in adata_ref.X.data)
-            ):
-                raise TypeError(
-                    "One of the anndata counts matrices has non-integer values. "
-                    "This is often caused by data normalization. "
-                    "scVI and scANVI require the raw count matrix."
-                )
-
-        if batch_key is not None:
-            if batch_key not in adata_query.obs.columns or batch_key not in adata_ref.obs.columns:
-                raise KeyError("Batch key != in both AnnData objects.")
-
-        if categorical_covariate_keys is not None:
-            if (
-                not all(i in adata_query.obs.columns for i in categorical_covariate_keys)
-                or not all(i in adata_ref.obs.columns for i in categorical_covariate_keys)
-            ):
-                raise KeyError(
-                    "One or more categorical covariates do not exist in both AnnData objects."
-                )
-
-        if continuous_covariate_keys is not None:
-            if (
-                not all(i in adata_query.obs.columns for i in continuous_covariate_keys)
-                or not all(i in adata_ref.obs.columns for i in continuous_covariate_keys)
-            ):
-                raise KeyError(
-                    "One or more continuous covariates do not exist in both AnnData objects."
-                )
-
-        if add_vars_to_plot is not None:
-            if (
-                not all(i in adata_query.obs.columns for i in add_vars_to_plot)
-                or not all(i in adata_ref.obs.columns for i in add_vars_to_plot)
-            ):
-                raise KeyError(
-                    "One or more additional variables to plot do not exist in both AnnData objects."
-                )
-
-        for i in [
-            use_hvg, use_de, n_top_genes, n_downsample_ref, min_ref_cells,
-            n_ref_genes, user_genes, max_epochs_scVI, max_epochs_scANVI,
-        ]:
-            if isinstance(i, bool) or isinstance(i, str) or isinstance(i, int) or i is None:
-                i = [i]
-            if len(i) != 1 and len(i) != len(labels_keys):
-                raise ValueError(
-                    str(i)
-                    + " should be either a single value used in each iteration or a list "
-                    "of values of equal length to labels_keys."
-                )
-
-    print(str(datetime.now()) + " -- All validation steps completed.")
+        _validate_inputs(
+            adata_query, adata_ref, labels_keys, layer,
+            batch_key, categorical_covariate_keys, continuous_covariate_keys,
+            add_vars_to_plot, use_hvg, use_de, n_top_genes, n_downsample_ref,
+            min_ref_cells, n_ref_genes, user_genes, max_epochs_scVI, max_epochs_scANVI,
+            skip_count_check=skip_count_check,
+        )
+    print(f"{datetime.now()} -- All validation steps completed.")
 
     # ---------------------------------------------------------------------- #
     # Build metadata column lists                                              #
