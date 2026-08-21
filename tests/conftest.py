@@ -90,3 +90,42 @@ def paul15_query(paul15_ref):
     query.obs["cell_type"] = "Unknown"
     query.obs["cell_type"] = query.obs["cell_type"].astype("category")
     return query
+
+
+# ---------------------------------------------------------------------------
+# scvi-tools synthetic IID fixtures — in-memory, no download, CPU-safe
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="session")
+def synthetic_iid_adata():
+    """scvi.data.synthetic_iid(): ~400 cells × 100 genes, 2 batches, 3 labels.
+
+    Generated in-memory with a fixed internal seed (deterministic across runs).
+    Returns raw ZINB integer counts; batch and labels obs columns follow the
+    convention ``batch_{i}`` / ``label_{i}``.  No GPU or network access needed.
+    """
+    import scvi
+    from scipy import sparse as sp
+
+    adata = scvi.data.synthetic_iid()  # 400 cells × 100 genes by default
+    # Default X is dense; convert to csr so validation code doesn't warn
+    if not sp.issparse(adata.X):
+        adata.X = sp.csr_matrix(adata.X)
+    return adata
+
+
+@pytest.fixture(scope="session")
+def synthetic_iid_ref(synthetic_iid_adata):
+    """First 80 % of synthetic_iid cells — reference with known labels."""
+    n_ref = int(synthetic_iid_adata.n_obs * 0.8)
+    return synthetic_iid_adata[:n_ref].copy()
+
+
+@pytest.fixture(scope="session")
+def synthetic_iid_query(synthetic_iid_adata):
+    """Last 20 % of synthetic_iid cells — labels set to 'Unknown' (query role)."""
+    n_ref = int(synthetic_iid_adata.n_obs * 0.8)
+    query = synthetic_iid_adata[n_ref:].copy()
+    query.obs["labels"] = "Unknown"
+    query.obs["labels"] = query.obs["labels"].astype("category")
+    return query
