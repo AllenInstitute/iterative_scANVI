@@ -1,13 +1,12 @@
-"""CPU end-to-end smoke test for iteratively_map using scvi synthetic IID data.
+"""End-to-end smoke test for iteratively_map using scvi synthetic IID data.
 
 Uses ``scvi.data.synthetic_iid()`` — an in-memory dataset generated without
-any network access — so this test suite runs without a GPU or internet
-connection.  Model training is kept minimal (2 epochs, tiny architecture) to
-finish in ~60 s on a login node.
+any network access.  Model training is kept minimal (2 epochs, tiny
+architecture) to finish quickly on a GPU node.
 
-The ``_brisc_neighbors_embed`` path is skipped by setting
-``plot_latent_space=False``, which is confirmed to gate the only call to brisc
-(mapping.py line 545).
+All tests in this module require a CUDA GPU; they are skipped automatically
+on CPU-only machines.  The ``_brisc_neighbors_embed`` path is skipped by
+setting ``plot_latent_space=False``.
 """
 import os
 import pathlib
@@ -15,6 +14,14 @@ import pathlib
 import numpy as np
 import pandas as pd
 import pytest
+
+try:
+    import torch
+    _HAS_GPU = torch.cuda.is_available()
+except ImportError:
+    _HAS_GPU = False
+
+pytestmark = pytest.mark.skipif(not _HAS_GPU, reason="requires CUDA GPU")
 
 from iterative_scANVI.mapping import iteratively_map
 

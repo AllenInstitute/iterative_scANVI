@@ -28,6 +28,15 @@ def small_adata_ref():
     adata.obs["class"] = adata.obs["class"].astype("category")
     adata.obs["subclass"] = adata.obs["subclass"].astype("category")
     adata.obs["source"] = adata.obs["source"].astype("category")
+
+    # Inject clear DE signal so rank_genes_groups finds significant genes:
+    # first 30 genes are 10× higher in Neuron cells, next 30 in Glia cells.
+    X = adata.X.toarray()
+    neuron_mask = (adata.obs["class"] == "Neuron").values
+    glia_mask   = (adata.obs["class"] == "Glia").values
+    X[neuron_mask, :30]  *= 10
+    X[glia_mask,  30:60] *= 10
+    adata.X = sparse.csr_matrix(X.astype(np.float32))
     adata.var_names = [f"gene_{i}" for i in range(n_genes)]
     adata.obs_names = [f"ref_cell_{i}" for i in range(n_cells)]
     return adata
